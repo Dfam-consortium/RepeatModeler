@@ -550,21 +550,13 @@ sub configure_rmblast {
     key   => 'RMBLAST_DIR',
     label => 'RMBlast',
     desc  => 'RMBlast provides the alignment engine for RepeatModeler. '
-           . '(2.17.1 or higher, including the 3.x series)',
+           . '(3.0.9 or higher)',
     url   => 'https://www.repeatmasker.org/rmblast/',
     version_check => sub {
-      my $val = $config->{'RMBLAST_DIR'}->{'value'};
-      my $ver = `$val/rmblastn -version 2>&1`;
-      # 2.x prints "rmblastn: 2.17.1+", 3.x prints "rmblastn 3.0.7".
-      if ( $ver =~ /rmblastn:?\s+(\d+)\.(\d+)\.(\d+)/ ) {
-        my ( $maj, $min, $rev ) = ( $1, $2, $3 );
-        unless ( $maj > 2 || ( $maj == 2 && $min > 17 )
-              || ( $maj == 2 && $min == 17 && $rev >= 1 ) ) {
-          die "\n  ERROR: RMBlast $maj.$min.$rev is too old. "
-            . "Please use 2.17.1 or higher.\n\n";
-        }
-        status_info("Version: $maj.$min.$rev");
-      }
+      my $err = RepModelConfig::rmblastVersionError();
+      die "\n  ERROR: $err\n" if ( defined $err );
+      status_info( "Version: "
+                   . RepModelConfig::getDependencyVersion('RMBLAST_DIR') );
     },
   );
 }
@@ -627,9 +619,9 @@ sub configure_dfam_curator {
     label => 'dfam-curator',
     desc  => 'dfam-curator\'s te-composer builds and extends the consensus for '
            . 'each family, in place of the Refiner script RepeatModeler once '
-           . 'ran. (0.6.6 or higher)',
+           . 'ran. (0.6.8 or higher)',
     url   => 'https://github.com/Dfam-consortium/dfam-curator',
-    version_check => sub { _check_version( 'DFAM_CURATOR_DIR', 'dfam-curator', '0.6.6' ) },
+    version_check => sub { _check_version( 'DFAM_CURATOR_DIR', 'dfam-curator', '0.6.8' ) },
   );
 }
 

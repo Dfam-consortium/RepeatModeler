@@ -7,11 +7,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [Unreleased]
 
 ### Added
+- Recruitment of small RECON families, through the new RecruitFamilies program.
+  It is on by default; -no-recruit turns it off. After RECON in each round, the
+  families too small to use (3 members up to the family size cutoff) are taken
+  as seeds. Each seed's consensus is searched against a random
+  genome sample three times the size of the round's sample (300 Mb at most),
+  masked with TRFMask and the library found so far, the round's own families
+  included. A seed that gathers more
+  copies than the cutoff becomes a family, named rnd-#_family-9#######, with
+  "Recruited Loci = N" in its header where RECON's families have "Recon Family
+  Size". These are mostly families the next round would have found. The work and
+  its log are in the round's recruit/ directory. If RecruitFamilies fails the
+  round carries on without it.
+- Each RECON round writes msps.kdiv beside msps.out: the Kimura divergence and
+  the CpG-adjusted Kimura divergence of every alignment, one line per msps.out
+  line and in the same order. msps.out itself is unchanged, and nothing reads
+  the new file yet.
 - -organelles <fasta>: organelle sequences for the -LTRStruct merge with
   ltr-forage. BuildDatabase now also lists the sequences that look like
-  organelle genomes in <database>.organelles: those named chrM, MT, Pt, ChrC and
-  the like, and those whose description mentions a mitochondrion, chloroplast,
-  plastid, apicoplast, kinetoplast or plasmid.
+  organelle genomes in <database>.organelles: those named chrM, ChrC, MT, Mt,
+  MtDNA, Pt or Cp, and those whose name or description mentions a mitochondrion,
+  chloroplast, plastid, apicoplast, kinetoplast or plasmid. A sequence named
+  with a bare "M" or "C" is not assumed to be an organelle.
 - generateSeedAlignments.pl records a ConsCmp line in each seed alignment giving
   the substitutions, insertions, deletions and ambiguous positions between the
   consensus called from the alignment and the consensus RepeatMasker used. With
@@ -25,7 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   RepeatMasker 4.2.5 or higher; configure checks for it.
 - TwoBitDB.pm, a read-only SeqDBI implementation over a UCSC 2bit file.
 - DFAM_CURATOR_DIR, the directory holding the dfam-curator programs (its
-  te-composer, 0.6.6 or higher). configure prompts for it and RepeatModeler
+  te-composer, 0.6.8 or higher). configure prompts for it and RepeatModeler
   prints its version in the startup banner.
 - LTR_FORAGE_DIR and SUFR_DIR, the directories holding ltr-forage (0.2.0 or
   higher; a release's bin/ directory) and sufr (0.8.0 or higher), for the LTR
@@ -38,7 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   has one LTR model and one internal model. Each model gets a seed alignment of
   its genome copies, with the model as the RF line. It writes <input>-ltrs.tsv
   mapping each ltr-1_family-# to its ltr-forage model and class. It needs
-  ltr-forage, sufr, te-composer (0.6.8 or higher for the seed alignments), nail
+  ltr-forage, sufr, te-composer (0.6.8 or higher, for the seed alignments), nail
   and MMseqs2.
 - LTRPipeline needs ltr-forage 0.2.0 or higher, which reads sufr 0.8.0's index
   format and turns each model to its element's coding strand. Its protein
@@ -106,6 +123,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   script's. The per-round log is now repeatscout-filter.log.
 
 ### Removed
+- Support for the 2.x series of RMBlast. RepeatModeler needs RMBlast 3.0.9 or
+  higher; configure, RepeatModeler and RecruitFamilies check the version and stop
+  with a message when it is older.
 - GENOMETOOLS_DIR, LTR_RETRIEVER_DIR, MAFFT_DIR, NINJA_DIR and CDHIT_DIR, with
   the LTRharvest/LTR_retriever pipeline, the cd-hit-est merge of its families and
   its need for a perl built with threads. util/ClusterPartialMatchingSubs.pl
@@ -115,6 +135,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   and then on PATH.
 
 ### Fixed
+- The same genome bases could reach the consensus builder as two instances of
+  one family. Both cases are now resolved before the instances are written:
+    - RepeatScout reports a seed occurrence plus its extension, so the ranges
+      of neighbouring copies in a tandem array overlap. Where two instances of
+      a family overlap, the longer is kept and the other dropped.
+    - RECON can define two overlapping elements over one copy and place both in
+      the same family. They are joined into one instance when on the same
+      strand; otherwise the longer is kept. The family size cutoff still uses
+      RECON's own element count.
+  On hg38 and dm6 runs this removed 0.1-1.7% of RepeatScout instances and 0.5-9%
+  of RECON instances, and under 1% of the distinct genome bases the instances
+  covered. Families built from tandem arrays change the most.
 - generateSeedAlignments.pl marked the wrong alignment as invalid when a range
   failed the assembly check, because it indexed the failures by their position
   in the twoBitToFa output rather than in the parsed alignments. Failures are

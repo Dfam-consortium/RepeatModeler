@@ -64,10 +64,12 @@ BuildDatabase - Format FASTA files for use with RepeatModeler
 
   NOTE: Sequences that look like organelle genomes are listed in
         <name>.organelles ( GI, original identifier, description ):
-        those named chrM, chrMT, MT, M, Pt, chrC, ChrC, Cp and the
-        like, and those whose description mentions a mitochondrion,
-        chloroplast, plastid, apicoplast, kinetoplast or plasmid, as
-        NCBI deflines do.  RepeatModeler drops RepeatScout/RECON
+        those named chrM, chrMT, ChrC, MT, Mt, MtDNA, Pt or Cp ( a
+        bare "M" or "C" is not assumed to be one ), and those whose
+        name or description mentions a mitochondrion, chloroplast,
+        plastid, apicoplast, kinetoplast or plasmid, as NCBI deflines
+        do.  Give RepeatModeler any it misses with -organelles.
+        RepeatModeler drops RepeatScout/RECON
         families drawn from them when it merges the LTR structural
         pipeline's families ( -LTRStruct ).
 
@@ -180,18 +182,28 @@ sub usage {
 }
 
 #
-# Does this sequence look like an organelle genome?  By name ( UCSC and
-# TAIR style: chrM, chrMT, MT, M, Pt, chrC, ChrC, Cp ) or by an NCBI
-# style description ( "... mitochondrion, complete genome" ).
+# Does this sequence look like an organelle genome?
+#
+#   - By name, case-sensitive: an M, MT, Mt, C, Pt or Cp behind a chr/Chr
+#     prefix ( UCSC chrM, TAIR ChrC, ChrM ), or on their own the Ensembl and
+#     NCBI style MT, Mt, MtDNA, mtDNA, Pt and Cp.  A bare single letter
+#     ( "M", "C" ) is not taken as an organelle: it may be a chromosome or
+#     linkage group, and a nuclear sequence listed here costs RepeatModeler
+#     the families that lie on it.
+#   - By an organelle word in the name ( mitochondria, chloroplast,
+#     dmel_mitochondrion_genome ) or in the description, as NCBI deflines
+#     have it ( "... mitochondrion, complete genome" ).
+#
+# A sequence this misses can be given to RepeatModeler with -organelles.
 #
 sub isOrganelle {
   my $id   = shift;
-  my $desc = shift;
-  return 1 if ( $id =~ /^(chr)?(M|MT|Mito|Pt|C|Cp|Chloro)$/i );
-  return 1
-      if ( $desc =~
-        /\b(mitochondri\w*|chloroplast|plastid|apicoplast|kinetoplast\w*|plasmid)\b/i
-      );
+  my $desc = shift // "";
+  return 1 if ( $id =~ /^[Cc]hr(M|MT|Mt|C|Pt|Cp)$/ );
+  return 1 if ( $id =~ /^(MT|Mt|MtDNA|mtDNA|Pt|Cp)$/ );
+  my $word =
+qr/(?<![A-Za-z])(mito|mitochondri[a-z]*|chloro|chloroplast|plastid|apicoplast|kinetoplast[a-z]*|plasmid)(?![A-Za-z])/i;
+  return 1 if ( $id =~ $word || $desc =~ $word );
   return 0;
 }
 

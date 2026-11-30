@@ -77,7 +77,8 @@ Source Distribution Installation
   RMBlast - A modified version of NCBI Blast for use with RepeatMasker
     and RepeatModeler.  Precompiled binaries and source can be found at
     http://www.repeatmasker.org/RMBlast.html
-    We highly recommend using 2.14.1 or higher.
+    RepeatModeler requires 3.0.9 or higher; the 2.x series is no longer
+    supported.
 
   RepeatAfterMe - An automated MSA extension program for TE families.
     This is available for download at: https://github.com/Dfam-consortium/RepeatAfterMe.
@@ -86,7 +87,7 @@ Source Distribution Installation
   dfam-curator - Its te-composer builds and extends the consensus for each
     family discovered.  Available for download at:
     https://github.com/Dfam-consortium/dfam-curator.
-    Requires 0.6.6 or higher.
+    Requires 0.6.8 or higher.
 
   nail and MMseqs2 - RepeatClassifier and the LTR structural pipeline
     search protein profiles with nail, which seeds its search with MMseqs2.

@@ -120,7 +120,7 @@ ltr_library.py's intermediate files ( ltr_library/work ).
 
 Requires LTR_FORAGE_DIR ( ltr-forage 0.2.0 or higher, and its
 ltr_library.py ), SUFR_DIR ( sufr 0.8.0 or higher ), DFAM_CURATOR_DIR
-( te-composer ), NAIL_DIR and MMseqs2.  RMBLAST_DIR is used when it holds
+( te-composer 0.6.8 or higher ), NAIL_DIR and MMseqs2.  RMBLAST_DIR is used when it holds
 the Rust rmblastn ( 3.0.9 or later ); otherwise ltr_library.py finds its
 own.
 
@@ -262,6 +262,14 @@ my @fv = split( /\./, $forageVersion );
 die "LTRPipeline: ltr-forage in $forageDir is version "
     . ( $forageVersion || "unknown" ) . "; 0.2.0 or higher is needed.\n"
     if ( @fv != 3 || $fv[ 0 ] == 0 && $fv[ 1 ] < 2 );
+
+# te-composer 0.6.8 added --fixed-cons, which ltr_library.py builds the seed
+# alignments with; an older one leaves each model with a one-row alignment.
+my $tcVersion = RepModelConfig::getDependencyVersion( "DFAM_CURATOR_DIR" ) // "";
+my @tv = split( /\./, $tcVersion );
+die "LTRPipeline: te-composer in $config->{'DFAM_CURATOR_DIR'}->{'value'} is version "
+    . ( $tcVersion || "unknown" ) . "; 0.6.8 or higher is needed.\n"
+    if ( @tv != 3 || $tv[ 0 ] == 0 && ( $tv[ 1 ] < 6 || $tv[ 1 ] == 6 && $tv[ 2 ] < 8 ) );
 my $mmseqs    = RepModelConfig::findMMseqs()
     or die "LTRPipeline: Could not find mmseqs in MMSEQS_DIR or on the PATH.\n";
 

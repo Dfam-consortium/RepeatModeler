@@ -1017,6 +1017,57 @@ sub _writeConsensus {
   close $OUT;
 }
 
+##---------------------------------------------------------------------##
+
+=head2 mergeOverlappingElements()
+
+  Use: my $mergedRef = RepeatUtil::mergeOverlappingElements( $elementsRef );
+
+  Given a reference to a list of RECON elements ( hashes with seqName,
+  orient, start, end and elementID ), return a reference to a new list
+  in which elements that overlap on the same sequence are joined into
+  one when they share an orientation.  Where they do not, the shorter
+  of the two is dropped.  The input list is not changed.
+
+  RECON can define two overlapping elements over one copy when partial
+  alignments cover different parts of it, and then place both in the
+  same family.
+
+=cut
+
+##---------------------------------------------------------------------##
+sub mergeOverlappingElements {
+  my $elementsRef = shift;
+
+  my @merged = ();
+  foreach my $ele (
+    sort {
+           $a->{'seqName'} cmp $b->{'seqName'}
+        || $a->{'start'} <=> $b->{'start'}
+        || $b->{'end'} <=> $a->{'end'}
+    } @{$elementsRef}
+      )
+  {
+    my $prev = $merged[ -1 ];
+    if (    defined $prev
+         && $prev->{'seqName'} eq $ele->{'seqName'}
+         && $ele->{'start'} <= $prev->{'end'} )
+    {
+      if ( $prev->{'orient'} eq $ele->{'orient'} ) {
+        $prev->{'end'} = $ele->{'end'} if ( $ele->{'end'} > $prev->{'end'} );
+      }
+      elsif ( ( $ele->{'end'} - $ele->{'start'} ) >
+              ( $prev->{'end'} - $prev->{'start'} ) )
+      {
+        $merged[ -1 ] = {%$ele};
+      }
+      next;
+    }
+    push @merged, {%$ele};
+  }
+  return \@merged;
+}
+
 1;
 
 

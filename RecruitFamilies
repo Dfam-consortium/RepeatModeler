@@ -1,0 +1,577 @@
+#!/usr/bin/perl
+##---------------------------------------------------------------------------##
+##  File:
+##      @(#) RecruitFamilies
+##  Description:
+##      Turn the small RECON families of one round into full families by
+##      gathering further copies from a larger sample of the genome.
+#******************************************************************************
+#* This work is licensed under the Open Source License v2.1.  To view a copy
+#* of this license, visit http://www.opensource.org/licenses/osl-2.1.php or
+#* see the license.txt file contained in this distribution.
+###############################################################################
+
+=head1 NAME
+
+RecruitFamilies - Recruit copies for RECON families below the size cutoff
+
+=head1 SYNOPSIS
+
+  RecruitFamilies -round <#> -dir <round directory> -genome <genome.2bit>
+                  -translation <db.translation> -consensi <consensi.fa>
+                  -families <families.stk> -rmblastn <path>
+                  -ucsctools <dir> [-threads #] [-srand #]
+                  [-minSeedSize 3] [-familyCutoff 15] [-sampleMultiplier 3]
+                  [-sampleMax 300000000] [-fragmentSize 40000]
+                  [-sampleFile <fasta>]
+
+=head1 DESCRIPTION
+
+RepeatModeler uses a RECON family only when it has more than -familyCutoff
+members.  Most of the smaller families of a round are families the next,
+larger round would find.  This program gets them a round early:
+
+  1. Every family with -minSeedSize to -familyCutoff members is a seed.
+     te-composer builds a consensus for each ( as for a full family ).
+  2. A random sample of the genome, -sampleMultiplier times the size of the
+     round's sample ( at most -sampleMax bp ), is drawn, masked with TRFMask
+     and then with the library found so far ( -consensi ), which holds
+     the round's own families when RepeatModeler calls this program.
+  3. The seed consensi are searched against the masked sample.  Each locus
+     is given to the best scoring seed there.
+  4. A seed that gathers more than -familyCutoff loci becomes a family:
+     te-composer builds its consensus from those copies.
+  5. A consensus that lies 80% or more within a longer recruited consensus
+     at 20% divergence or less is dropped.  The rest are appended to
+     -consensi and -families as rnd-<round>_family-9<seed family, 7 digits>.
+
+Everything is written to <round directory>/recruit.  The last line printed
+is "RECRUITED <n>".  RepeatModeler calls this program for each RECON round
+unless given -no-recruit.
+
+A seed of a few copies often gives te-composer nothing to build a consensus
+from.  Those seeds are counted on one line of the output, and te-composer's
+own messages are kept in recruit/seed/te-composer.err ( recruit/cons/ for the
+recruited families ).
+
+-sampleFile uses an existing sample in place of step 2's drawing ( headers
+">gi|N seq:start-end", start 1-based, as in sampleDB-N.fa ); for testing.
+
+=cut
+
+use strict;
+use warnings;
+use FindBin;
+use lib $FindBin::RealBin;
+use Getopt::Long;
+use File::Path qw(make_path);
+use Cwd qw(abs_path);
+use List::Util qw(shuffle);
+use RepModelConfig;
+use RepeatUtil;
+use FastaDB;
+use SeqDBI;
+use TwoBitDB;
+
+my %o = ( threads          => 4,
+          minSeedSize      => 3,
+          familyCutoff     => 15,
+          sampleMultiplier => 3,
+          sampleMax        => 300000000,
+          fragmentSize     => 40000 );
+GetOptions( \%o,             'round=i',        'dir=s',          'genome=s',
+            'translation=s', 'consensi=s',     'families=s',     'rmblastn=s',
+            'ucsctools=s',   'threads=i',      'srand=i',        'minSeedSize=i',
+            'familyCutoff=i', 'sampleMultiplier=f', 'sampleMax=f',
+            'fragmentSize=i', 'sampleFile=s',  'help' )
+    or exec "pod2text $0";
+exec "pod2text $0" if ( $o{'help'} );
+foreach my $k ( qw(round dir genome translation consensi families rmblastn ucsctools) ) {
+  die "RecruitFamilies: missing -$k\n" unless ( defined $o{$k} );
+}
+my $rmblastErr = RepModelConfig::rmblastVersionError( $o{'rmblastn'} );
+die "RecruitFamilies: $rmblastErr" if ( defined $rmblastErr );
+my $round    = $o{'round'};
+my $roundDir = abs_path( $o{'dir'} );
+my $threads  = $o{'threads'};
+my $matrix   = "$FindBin::RealBin/Matrices/ncbi/nt/comparison.matrix";
+my $sample   = "$roundDir/sampleDB-$round.fa";
+my $eles     = "$roundDir/summary/eles";
+die "RecruitFamilies: no $sample\n" unless ( -s $sample );
+die "RecruitFamilies: no $eles\n"   unless ( -s $eles );
+my $wrk = "$roundDir/recruit";
+make_path( $wrk );
+srand( defined $o{'srand'} ? $o{'srand'} + 7919 * $round : 7919 * $round );
+
+my @RMBLAST_OPTS = (
+           "--gapextend 5 --complexity-adjust --word-size 7 --xdrop-ungap 500",
+           "--xdrop-gap-final 250 --xdrop-gap 125 --min-raw-gapped-score 250",
+           "--dust no --num-threads $threads --matrix $matrix" );
+my $t0 = time;
+
+sub lap {
+  my $what = shift;
+  my $t1   = time;
+  print "TIME $what " . ( $t1 - $t0 ) . " s\n";
+  $t0 = $t1;
+}
+
+sub finish {
+  my ( $seeds, $seedCons, $fams, $kept ) = @_;
+  print "SUMMARY round=$round seeds=$seeds seed_consensi=$seedCons "
+      . "families=$fams kept=$kept\n";
+  print "RECRUITED $kept\n";
+  exit 0;
+}
+
+##
+## 1. Seeds: families of minSeedSize..familyCutoff members
+##
+my %all;
+open my $IN, "<", $eles or die "RecruitFamilies: cannot read $eles\n";
+while ( <$IN> ) {
+  next if ( /^#/ );
+  my @f = split;
+  next if ( @f < 6 );
+  push @{ $all{ $f[ 0 ] } }, [ @f[ 0 .. 5 ] ];
+}
+close $IN;
+my %seedSize;
+open my $OUT, ">", "$wrk/seeds.eles" or die;
+foreach my $fam ( keys %all ) {
+  my $n = scalar( @{ $all{$fam} } );
+  next if ( $n < $o{'minSeedSize'} || $n > $o{'familyCutoff'} );
+  $seedSize{$fam} = $n;
+  print $OUT join( " ", @$_ ) . "\n" foreach ( @{ $all{$fam} } );
+}
+close $OUT;
+undef %all;
+my $nSeeds = scalar( keys %seedSize );
+print "round $round: $nSeeds seed families ( "
+    . "$o{'minSeedSize'}-$o{'familyCutoff'} members )\n";
+finish( 0, 0, 0, 0 ) if ( $nSeeds == 0 );
+
+my $nSeedCons = buildConsensi( "$wrk/seeds.eles", $sample, "$wrk/seed",
+                               $o{'minSeedSize'} - 1 );
+open $IN,  "<", "$wrk/seed/consensi.fa" or die;
+open $OUT, ">", "$wrk/seed_cons.fa"     or die;
+while ( <$IN> ) {
+  s/^>family-/>seed-family-/;
+  print $OUT $_;
+}
+close $IN;
+close $OUT;
+lap( "seed_consensi" );
+finish( $nSeeds, 0, 0, 0 ) if ( $nSeedCons == 0 );
+
+##
+## 2. The recruitment sample, masked
+##
+my $rsample = "$wrk/rsample.fa";
+if ( $o{'sampleFile'} ) {
+  system( "cp $o{'sampleFile'} $rsample" ) == 0 or die "cannot copy sample\n";
+}
+else {
+  my $bp = 0;
+  open $IN, "<", $sample or die;
+  while ( <$IN> ) {
+    next if ( /^>/ );
+    chomp;
+    $bp += length( $_ );
+  }
+  close $IN;
+  my $want = $bp * $o{'sampleMultiplier'};
+  $want = $o{'sampleMax'} if ( $want > $o{'sampleMax'} );
+  drawSample( $o{'genome'}, $want, $rsample );
+}
+lap( "draw_sample" );
+
+system( "cp $rsample $wrk/rsample.trf.fa" );
+system( "$FindBin::RealBin/TRFMask $wrk/rsample.trf.fa > $wrk/trfmask.log 2>&1" );
+rename( "$wrk/rsample.trf.fa.masked", "$wrk/rsample.trf.fa" )
+    if ( -s "$wrk/rsample.trf.fa.masked" );
+lap( "trf_mask" );
+
+my $masked = "$wrk/rsample.masked.fa";
+if ( -s $o{'consensi'} ) {
+  maskWithLibrary( "$wrk/rsample.trf.fa", $o{'consensi'}, $masked );
+}
+system( "cp $wrk/rsample.trf.fa $masked" ) unless ( -s $masked );
+lap( "mask_sample" );
+
+##
+## 3. Search the seeds; each locus goes to the best scoring seed
+##
+my $cmd = "$o{'rmblastn'} --db $masked --query $wrk/seed_cons.fa --gapopen 20 "
+    . join( " ", @RMBLAST_OPTS )
+    . " --outfmt=\"6 score perc_sub perc_query_gap perc_db_gap qseqid qstart "
+    . "qend qlen sstrand sseqid sstart send slen kdiv cpg_kdiv transi transv "
+    . "cpg_sites\" > $wrk/hits.tsv 2> $wrk/search.log";
+system( $cmd ) == 0 or die "RecruitFamilies: seed search failed ( $wrk/search.log )\n";
+lap( "search" );
+
+my @hits;
+open $IN, "<", "$wrk/hits.tsv" or die;
+while ( <$IN> ) {
+  chomp;
+  my @f = split( /\t/ );
+  next if ( @f < 18 );
+  my ( $fam ) = ( $f[ 4 ] =~ /family-(\S+)$/ );
+  next unless ( defined $fam && exists $seedSize{$fam} );
+  my ( $s, $e ) = sort { $a <=> $b } ( $f[ 10 ], $f[ 11 ] );
+  push @hits, [ $f[ 0 ], $f[ 9 ], $s, $e, $fam, ( $f[ 8 ] eq "plus" ? 1 : -1 ) ];
+}
+close $IN;
+@hits = sort {
+         $b->[ 0 ] <=> $a->[ 0 ]
+      || $a->[ 1 ] cmp $b->[ 1 ]
+      || $a->[ 2 ] <=> $b->[ 2 ]
+      || $a->[ 3 ] <=> $b->[ 3 ]
+      || $a->[ 4 ] cmp $b->[ 4 ]
+      || $a->[ 5 ] <=> $b->[ 5 ]
+} @hits;
+my ( %taken, %loci, @famOrder );
+foreach my $h ( @hits ) {
+  my ( $score, $seq, $s, $e, $fam, $orient ) = @$h;
+  my $claimed = 0;
+  foreach my $iv ( @{ $taken{$seq} || [] } ) {
+    my $lo = $s > $iv->[ 0 ] ? $s : $iv->[ 0 ];
+    my $hi = $e < $iv->[ 1 ] ? $e : $iv->[ 1 ];
+    if ( $hi - $lo + 1 > 0.5 * ( $e - $s + 1 ) ) { $claimed = 1; last; }
+  }
+  next if ( $claimed );
+  push @{ $taken{$seq} }, [ $s, $e ];
+  push @famOrder, $fam unless ( exists $loci{$fam} );
+  push @{ $loci{$fam} }, [ $orient, $seq, $s, $e ];
+}
+undef @hits;
+undef %taken;
+my $nFams = 0;
+my $n     = 0;
+open $OUT, ">", "$wrk/recruited.eles" or die;
+print $OUT "#  fam    ele   dir  sequence    start     end\n";
+foreach my $fam ( sort { scalar( @{ $loci{$b} } ) <=> scalar( @{ $loci{$a} } ) }
+                  @famOrder )
+{
+  next if ( scalar( @{ $loci{$fam} } ) <= $o{'familyCutoff'} );
+  $nFams++;
+  foreach my $l ( @{ $loci{$fam} } ) {
+    $n++;
+    printf $OUT "%6s %6d %2d %10s %8d %8d\n", $fam, $n, @$l;
+  }
+}
+close $OUT;
+print "seeds with hits " . scalar( @famOrder )
+    . ", families written $nFams, members $n\n";
+finish( $nSeeds, $nSeedCons, 0, 0 ) if ( $nFams == 0 );
+
+##
+## 4. Consensi for the recruited families
+##
+buildConsensi( "$wrk/recruited.eles", $rsample, "$wrk/cons", $o{'familyCutoff'} );
+lap( "consensi" );
+
+##
+## 5. Drop redundant ones, append the rest to the library
+##
+my ( %seq, %hdr, @order );
+my $name;
+open $IN, "<", "$wrk/cons/consensi.fa" or die;
+while ( <$IN> ) {
+  chomp;
+  if ( /^>(\S+)/ ) {
+    $name       = $1;
+    $hdr{$name} = $_;
+    $seq{$name} = "";
+    push @order, $name;
+  }
+  else { $seq{$name} .= $_; }
+}
+close $IN;
+@order = grep { length( $seq{$_} ) >= 50 } @order;
+finish( $nSeeds, $nSeedCons, $nFams, 0 ) unless ( @order );
+open $OUT, ">", "$wrk/cons/all.fa" or die;
+print $OUT ">$_\n$seq{$_}\n" foreach ( @order );
+close $OUT;
+$cmd = "$o{'rmblastn'} --db $wrk/cons/all.fa --query $wrk/cons/all.fa --gapopen 20 "
+    . join( " ", @RMBLAST_OPTS )
+    . " --outfmt=\"6 score perc_sub perc_query_gap perc_db_gap qseqid qstart "
+    . "qend qlen sstrand sseqid sstart send slen\" 2> $wrk/self.log";
+my %cov;
+open $IN, "$cmd |" or die;
+while ( <$IN> ) {
+  chomp;
+  my @f = split( /\t/ );
+  next if ( @f < 13 || $f[ 4 ] eq $f[ 9 ] );
+  next if ( $f[ 1 ] + $f[ 2 ] + $f[ 3 ] > 20 );
+  push @{ $cov{ $f[ 4 ] }->{ $f[ 9 ] } }, [ $f[ 5 ], $f[ 6 ] ];
+}
+close $IN;
+my @kept;
+my $i = 0;
+my %pos = map { $_ => $i++ } @order;
+foreach my $c ( sort { length( $seq{$b} ) <=> length( $seq{$a} )
+                       || $pos{$a} <=> $pos{$b} } @order )
+{
+  my $redundant = 0;
+  foreach my $k ( @kept ) {
+    next unless ( exists $cov{$c}->{$k} );
+    if ( covered( $cov{$c}->{$k} ) >= 0.8 * length( $seq{$c} ) ) {
+      $redundant = 1;
+      last;
+    }
+  }
+  push @kept, $c unless ( $redundant );
+}
+open my $OC, ">>", $o{'consensi'} or die "cannot append to $o{'consensi'}\n";
+open my $OS, ">>", $o{'families'} or die "cannot append to $o{'families'}\n";
+foreach my $c ( @kept ) {
+  my ( $id )  = ( $c =~ /-(\d+)$/ );
+  my $new     = sprintf( "rnd-%d_family-9%07d", $round, $id );
+  my ( $a, $b ) = ( 0, 0 );
+  ( $a, $b ) = ( $1, $2 )
+      if ( $hdr{$c} =~
+           /Recon Family Size = (\d+), Final Multiple Alignment Size = (\d+)/ );
+  # $a is the number of loci recruited, not a count RECON made
+  print $OC ">$new ( Recruited Loci = $a, "
+      . "Final Multiple Alignment Size = $b )\n$seq{$c}\n";
+  my $stk = "$wrk/cons/$c.fa.refiner.stk";
+  next unless ( -s $stk );
+  open my $S, "<", $stk or next;
+  while ( <$S> ) {
+    if ( /^#=GF ID/ ) {
+      print $OS "#=GF ID    $new\n"
+          . "#=GF DE    RepeatModeler Generated - $new\n"
+          . "#=GF CC    RECRUITED: [ Loci = $a, "
+          . "Final Multiple Alignment Size = $b ]\n";
+    }
+    else { print $OS $_; }
+  }
+  close $S;
+}
+close $OC;
+close $OS;
+print "recruited consensi: " . scalar( @order ) . " built, "
+    . scalar( @kept ) . " kept after removing redundant ones\n";
+unlink( "$wrk/rsample.trf.fa" );
+finish( $nSeeds, $nSeedCons, $nFams, scalar( @kept ) );
+
+##-------------------------------------------------------------------------##
+## Subroutines
+##-------------------------------------------------------------------------##
+
+## covered( [ [s,e], ... ] ): bases covered by a set of closed intervals
+sub covered {
+  my $ivs = shift;
+  my ( $tot, $end ) = ( 0, 0 );
+  foreach my $iv ( sort { $a->[ 0 ] <=> $b->[ 0 ] || $a->[ 1 ] <=> $b->[ 1 ] }
+                   @$ivs )
+  {
+    if ( $iv->[ 1 ] > $end ) {
+      my $from = $iv->[ 0 ] - 1 > $end ? $iv->[ 0 ] - 1 : $end;
+      $tot += $iv->[ 1 ] - $from;
+      $end = $iv->[ 1 ];
+    }
+  }
+  return $tot;
+}
+
+## drawSample( twoBit, bp, outFile ): random fragmentSize blocks of the genome
+sub drawSample {
+  my ( $twoBit, $want, $out ) = @_;
+  my $frag = $o{'fragmentSize'};
+  my $db   = TwoBitDB->new( fileName => $twoBit );
+  my @blocks;
+  foreach my $id ( $db->getIDs() ) {
+    my $len = $db->getSeqLength( $id );
+    for ( my $s = 0 ; $s < $len ; $s += $frag ) {
+      my $e = $s + $frag > $len ? $len : $s + $frag;
+      push @blocks, [ $id, $s, $e ] if ( $e - $s >= $frag / 4 );
+    }
+  }
+  undef $db;
+  my ( @pick, $bp );
+  $bp = 0;
+  foreach my $b ( shuffle( @blocks ) ) {
+    last if ( $bp >= $want );
+    push @pick, $b;
+    $bp += $b->[ 2 ] - $b->[ 1 ];
+  }
+  open my $L, ">", "$out.list" or die;
+  print $L "$_->[0]:$_->[1]-$_->[2]\n" foreach ( @pick );
+  close $L;
+  system( "$o{'ucsctools'}/twoBitToFa -noMask -seqList=$out.list $twoBit $out.tmp" )
+      == 0
+      or die "RecruitFamilies: twoBitToFa failed\n";
+  open my $I, "<", "$out.tmp" or die;
+  open my $O, ">", $out       or die;
+  my $k = 0;
+  while ( <$I> ) {
+    if ( /^>/ ) {
+      my $b = $pick[ $k++ ];
+      print $O ">gi|$k $b->[0]:" . ( $b->[ 1 ] + 1 ) . "-$b->[2]\n";
+    }
+    else { print $O $_; }
+  }
+  close $I;
+  close $O;
+  unlink( "$out.tmp", "$out.list" );
+  print "sample: $k chunks, $bp bp\n";
+}
+
+## maskWithLibrary( fasta, library, out ): N wherever a library consensus hits
+sub maskWithLibrary {
+  my ( $fa, $lib, $out ) = @_;
+  my $cmd = "$o{'rmblastn'} --db $fa --query $lib --gapopen 25 "
+      . join( " ", @RMBLAST_OPTS )
+      . " --outfmt=\"6 sseqid sstart send\" 2> $wrk/mask.log";
+  my %iv;
+  my $nHits = 0;
+  open my $I, "$cmd |" or die;
+  while ( <$I> ) {
+    chomp;
+    my ( $id, $s, $e ) = split( /\t/ );
+    ( $s, $e ) = ( $e, $s ) if ( $s > $e );
+    push @{ $iv{$id} }, [ $s - 1, $e ];
+    $nHits++;
+  }
+  close $I;
+  die "RecruitFamilies: library masking failed ( $wrk/mask.log )\n" if ( $? );
+  open $I,    "<", $fa  or die;
+  open my $O, ">", $out or die;
+  my ( $hdr, $id, $seq ) = ( undef, undef, "" );
+  my $flush = sub {
+    return unless ( defined $hdr );
+    foreach my $r ( @{ $iv{$id} || [] } ) {
+      my $len = $r->[ 1 ] - $r->[ 0 ];
+      $len = length( $seq ) - $r->[ 0 ] if ( $r->[ 1 ] > length( $seq ) );
+      substr( $seq, $r->[ 0 ], $len ) = "N" x $len if ( $len > 0 );
+    }
+    print $O $hdr;
+    for ( my $p = 0 ; $p < length( $seq ) ; $p += 60 ) {
+      print $O substr( $seq, $p, 60 ) . "\n";
+    }
+  };
+  while ( <$I> ) {
+    if ( /^>(\S+)/ ) {
+      $flush->();
+      ( $hdr, $id, $seq ) = ( $_, $1, "" );
+    }
+    else { chomp; $seq .= $_; }
+  }
+  $flush->();
+  close $I;
+  close $O;
+  print "masked $nHits library matches\n";
+}
+
+## buildConsensi( eles, sampleFasta, outDir, cutoff ): family-<id>.fa and a
+## te-composer consensus for every family with more than cutoff members, as
+## RepeatModeler's buildReconConsensiMT() does.  Returns the number built.
+sub buildConsensi {
+  my ( $elesFile, $sampleFile, $outDir, $cutoff ) = @_;
+  make_path( $outDir );
+  my %fam;
+  open my $E, "<", $elesFile or die "cannot read $elesFile\n";
+  while ( <$E> ) {
+    next if ( /^#/ );
+    next unless ( /^\s*\d+\s+/ );
+    my @f = split;
+    next if ( $f[ 4 ] < 0 || $f[ 5 ] < 0 );
+    push @{ $fam{ $f[ 0 ] } },
+        { seqName   => $f[ 3 ],
+          elementID => $f[ 1 ],
+          orient    => $f[ 2 ],
+          start     => $f[ 4 ],
+          end       => $f[ 5 ] };
+  }
+  close $E;
+  my @sorted =
+      sort { $#{ $fam{$b} } <=> $#{ $fam{$a} } || $a cmp $b } keys %fam;
+  my $db =
+      FastaDB->new( fileName => $sampleFile, openMode => SeqDBI::ReadOnly() );
+  my @todo;
+  foreach my $id ( @sorted ) {
+    last if ( $#{ $fam{$id} } < $cutoff );
+    my $elements = RepeatUtil::mergeOverlappingElements( $fam{$id} );
+    open my $F, ">", "$outDir/family-$id.fa" or die;
+    my $gi = 1;
+    foreach my $e (
+         sort { ( $b->{end} - $b->{start} ) <=> ( $a->{end} - $a->{start} ) }
+         @$elements )
+    {
+      my $desc = $db->getDescription( $e->{seqName} );
+      next unless ( defined $desc && $desc =~ /(\S+):(\d+)-(\d+)/ );
+      my ( $gSeq, $gStart ) = ( $1, $2 );
+      my ( $s, $t ) = ( $e->{start}, $e->{end} );
+      next if ( $t > $db->getSeqLength( $e->{seqName} ) );
+      my $sq = $db->getSubstr( $e->{seqName}, $s, $t - $s );
+      if ( $e->{orient} ne "1" ) {
+        $sq = reverse( $sq );
+        $sq =~ tr/ACGTYRMKHBVD/TGCARYKMDVBH/;
+        ( $s, $t ) = ( $t - 1, $s - 1 );
+      }
+      print $F ">gi|$gi $gSeq:" . ( $s + $gStart ) . "-" . ( $t + $gStart )
+          . " element-$e->{elementID}\n$sq\n";
+      $gi++;
+    }
+    close $F;
+    push @todo, $id;
+  }
+  undef $db;
+
+  my %running;
+  my @queue = @todo;
+  while ( @queue || %running ) {
+    while ( @queue && keys( %running ) < $threads ) {
+      my $id  = shift @queue;
+      my $pid = fork();
+      die "fork failed\n" unless ( defined $pid );
+      if ( $pid == 0 ) {
+        # te-composer's messages and refineFamily's warnings go to a file;
+        # the failures are counted below.
+        open( STDERR, ">>", "$outDir/te-composer.err" );
+        RepeatUtil::refineFamily( instancesFile => "$outDir/family-$id.fa",
+                                  translation   => $o{'translation'},
+                                  twoBit        => $o{'genome'},
+                                  threads       => 1,
+                                  quiet         => 1,
+                                  debug         => 0 );
+        exit 0;
+      }
+      $running{$pid} = $id;
+    }
+    my $done = wait();
+    delete $running{$done};
+  }
+
+  open my $C, ">", "$outDir/consensi.fa" or die;
+  my $built = 0;
+  foreach my $id ( @todo ) {
+    my $cf = "$outDir/family-$id.fa.refiner_cons";
+    next unless ( -s $cf );
+    my ( $cons, $ma ) = ( "", 1 );
+    open my $R, "<", $cf or die;
+    while ( <$R> ) {
+      if   ( /Final Multiple Alignment Size = (\d+)/ ) { $ma = $1; }
+      else                                             { $cons .= $_; }
+    }
+    close $R;
+    next if ( $cons eq "" );
+    $cons =~ s/^[Nn]*([^Nn].*[^Nn])[Nn]*$/$1/;
+    print $C ">family-$id ( Recon Family Size = "
+        . scalar( @{ $fam{$id} } )
+        . ", Final Multiple Alignment Size = $ma )\n$cons\n";
+    $built++;
+  }
+  close $C;
+  my $failed = scalar( @todo ) - $built;
+  print "consensi in " . ( $outDir =~ m|([^/]+)$| )[ 0 ] . "/: $built built"
+      . ( $failed
+          ? ", $failed gave no consensus ( $outDir/te-composer.err )"
+          : "" )
+      . "\n";
+  return $built;
+}
+
+1;

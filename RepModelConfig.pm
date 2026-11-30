@@ -56,7 +56,7 @@ BEGIN {
   $configuration = {
           'DFAM_CURATOR_DIR' => {
                                   'command_line_override' => 'dfam_curator_dir',
-                                  'description' => 'The path to the directory holding the dfam-curator programs ( 0.6.6 or higher ).  RepeatModeler builds and extends family consensi with its te-composer, in place of the Refiner script it once ran, and the LTR structural pipeline builds its consensus models and seed alignments with it.',
+                                  'description' => 'The path to the directory holding the dfam-curator programs ( 0.6.8 or higher ).  RepeatModeler builds and extends family consensi with its te-composer, in place of the Refiner script it once ran, and the LTR structural pipeline builds its consensus models and seed alignments with it.',
                                   'environment_override' => 'DFAM_CURATOR_DIR',
                                   'expected_binaries' => [
                                                            'te-composer'
@@ -153,7 +153,7 @@ BEGIN {
                                 },
           'RMBLAST_DIR' => {
                              'command_line_override' => 'rmblast_dir',
-                             'description' => 'The path to the bin directory of RMBlast (2.17.1 or higher, including the 3.x series).',
+                             'description' => 'The path to the bin directory of RMBlast ( 3.0.9 or higher ).',
                              'environment_override' => 'RMBLAST_DIR',
                              'expected_binaries' => [
                                                       'rmblastn',
@@ -578,6 +578,37 @@ BEGIN {
       return $path if ( -x $path && !-d $path );
     }
     return undef;
+  }
+
+  #
+  # RepeatModeler needs the 3.x series of RMBlast, 3.0.9 or higher:
+  # RecruitFamilies and ltr-forage call rmblastn with the 3.x command line
+  # and its divergence output fields.
+  #
+  #   my $err = RepModelConfig::rmblastVersionError();
+  #   my $err = RepModelConfig::rmblastVersionError( "/path/rmblastn" );
+  #
+  # Returns undef when the rmblastn ( RMBLAST_DIR's by default ) is recent
+  # enough, otherwise the message to die with.
+  #
+  sub rmblastVersionError {
+    my $prog = shift
+        // ( ( $configuration->{'RMBLAST_DIR'}->{'value'} // "" ) . "/rmblastn" );
+
+    return "Could not run rmblastn ( $prog ).\n" if ( !-x $prog || -d $prog );
+    # 2.x prints "rmblastn: 2.17.1+", 3.x prints "rmblastn 3.0.9".
+    my $out = `$prog -version 2>&1`;
+    if ( $out =~ /rmblastn:?\s+(\d+)\.(\d+)\.(\d+)/ ) {
+      my ( $maj, $min, $rev ) = ( $1, $2, $3 );
+      return undef
+          if ( $maj > 3 || ( $maj == 3 && ( $min > 0 || $rev >= 9 ) ) );
+      return "RMBlast $maj.$min.$rev ( $prog ) is too old.  RepeatModeler needs\n"
+          . "RMBlast 3.0.9 or higher; the 2.x series is no longer supported.\n"
+          . "Rerun ./configure, set the RMBLAST_DIR environment variable, or\n"
+          . "pass -rmblast_dir.\n";
+    }
+    return "Could not determine the version of rmblastn ( $prog ).\n"
+        . "RepeatModeler needs RMBlast 3.0.9 or higher.\n";
   }
 
   #
