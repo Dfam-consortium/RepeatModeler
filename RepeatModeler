@@ -100,6 +100,18 @@ The decisions are listed in ltr-merge.tsv in the working directory.
 Organelle sequences ( mitochondrion, plastid ) for the -LTRStruct merge with
 ltr-forage, in addition to those BuildDatabase found by name or description.
 
+=item -recruit
+
+Experimental.  After RECON has run in a round, use the families that are too
+small to be used ( 3 to the family size cutoff ) as seeds: search each seed's
+consensus against a random sample of the genome three times the size of the
+round's sample ( at most 300MB ), masked with the library found so far, and
+build a family from every seed that gathers enough copies there.  These are
+mostly the families the next round would find, so they are found a round
+earlier and at the cost of a library search instead of an all-vs-other
+comparison.  Recruited families are named rnd-#_family-9####### and are
+used, like any others, to mask the following rounds.  See RecruitFamilies.
+
 =item -genomeSampleSizeMax #
 
 Optionally change the maximum sample size (bp).  The sample sizes for RECON
@@ -228,6 +240,7 @@ my @getopt_args = (
                     '-onlyIns',                     # For internal use only
                     '-recon_batch_size=i',          # For debugging only 
                     '-recon_sample_size_start=i',   # For debugging only
+                    '-recruit',                     # Experimental
                     '-sampleMask=s',                # Experimental (P-Clouds)
                     '-sampleMaskRounds=s',          # Experimental (P-Clouds)
                     '-sampleMaskRelease',           # Experimental (P-Clouds)
@@ -1316,6 +1329,12 @@ while ( 1 ) {
         close MSP;
         system( "cat $batchFile.msps >> $roundTmpDir/msps.out" );
         unlink( "$batchFile.msps" ) unless ( $DEBUG );
+        # Per-alignment divergence, kept beside msps.out (see
+        # runAllvsOtherMatrixRow).  Line N describes line N of msps.out.
+        if ( -e "$batchFile.kdiv" ) {
+          system( "cat $batchFile.kdiv >> $roundTmpDir/msps.kdiv" );
+          unlink( "$batchFile.kdiv" ) unless ( $DEBUG );
+        }
       }
 
       my $numComparisons = 0;
@@ -1375,6 +1394,24 @@ while ( 1 ) {
     }
 
     #
+    #  Recruit copies for the families RECON left below the size cutoff
+    #  ( experimental, -recruit ).  This appends to the same files as
+    #  buildReconConsensiMT() below.
+    #
+    my $recruitedModels = 0;
+    if ( $options{'recruit'} && -s "$roundTmpDir/summary/eles" ) {
+      $recruitedModels = &recruitFamilies(
+                                       workDir          => $roundTmpDir,
+                                       consensiFile     => $consensiFile,
+                                       combFamiliesFile => $combFamiliesFile,
+                                       round            => $round,
+                                       genomeDB         => $genomeDB,
+                                       familyCutoff     => $familyCutoff,
+                                       threads          => $threads
+      );
+    }
+
+    #
     #  Build consensi
     #
     if ( -f "$roundTmpDir/summary/eles" ) {
@@ -1391,6 +1428,7 @@ while ( 1 ) {
       # We don't need to keep the large families datastructure around
       # at this point
       undef $families;
+      $roundModels += $recruitedModels;
       $numModels += $roundModels;
     }
     else {
@@ -1674,6 +1712,13 @@ sub runAllvsOtherMatrixRow {
   my ( $status, $resultCollection ) = $searchEngineN->search();
   open OUT, ">$roundTmpDir/batch-$batchNum.msps"
      or die "Could not open $roundTmpDir/batch-$batchNum.msps for writing!\n";
+  # Side file with the Kimura divergence of each alignment, one line per
+  # line of the .msps file and in the same order:
+  #     <kimura>  <CpG-adjusted kimura>
+  # RECON reads msps.out with a fixed 8-field format, so the extra values
+  # go here and msps.out is left exactly as it was.
+  open KDIV, ">$roundTmpDir/batch-$batchNum.kdiv"
+     or die "Could not open $roundTmpDir/batch-$batchNum.kdiv for writing!\n";
 
   print "Search Parameters: " . $searchEngineN->getParameters() . "\n"
      if ( $DEBUG );
@@ -1713,9 +1758,14 @@ sub runAllvsOtherMatrixRow {
                            $resultRef->getSubjStart(),
                            $resultRef->getSubjEnd(), "gi|$sbjId" );
       print OUT $mspLine;
+      my $rawKimura = $resultRef->getPctRawKimuraDiverge();
+      my $cpgKimura = $resultRef->getPctKimuraDiverge();
+      printf KDIV "%s %s\n", ( defined $rawKimura && $rawKimura ne "" ? $rawKimura : "NA" ),
+                             ( defined $cpgKimura && $cpgKimura ne "" ? $cpgKimura : "NA" );
     }
   }
   close OUT;
+  close KDIV;
 
   $searchEngineN->setSubjectIDList( undef );
   return ($status);
@@ -2877,6 +2927,14 @@ sub buildRSConsensiMT {
   }
   close IN;
 
+  # RepeatScout reports a seed occurrence plus its extension, so the
+  # ranges of neighbouring copies in a tandem array overlap one another.
+  # Keep a non-overlapping set per sequence.
+  foreach my $rsID ( keys %families ) {
+    $families{$rsID}->{'elements'} =
+        &dropOverlappingElements( $families{$rsID}->{'elements'} );
+  }
+
   ## Open the sequence batch file.
   my $batchName = "sampleDB-1.fa";
   my $batchDB = FastaDB->new( fileName => "$workDir/$batchName",
@@ -3317,7 +3375,14 @@ sub buildReconConsensiMT {
     ## Using the eles file and the sequence batch file
     ## create a new family-#.fa file containing the
     ## sequences for each elemement.
-    my $elementsRef = $families{$familyID}->{'elements'};
+    #
+    # RECON can define two overlapping elements over one copy when
+    # partial alignments cover different parts of it, and then place
+    # both in the same family.  Join them back into one instance.  The
+    # family size cutoff above is left on RECON's own element count, so
+    # that joining does not push a small family under it.
+    my $elementsRef =
+        &mergeOverlappingElements( $families{$familyID}->{'elements'} );
     open FAM, ">$workDir/family-$familyID.fa"
         or die "RepeatModler: Can't open "
         . "output file family-$familyID.fa\n";
@@ -3582,6 +3647,135 @@ sub buildReconConsensiMT {
 }
 
 # For multi threaded jobs
+##
+## dropOverlappingElements
+##
+##   Given a reference to a list of elements ( seqName, start, end as
+##   zero-based half-open ), return a reference to the subset in which
+##   no two elements on the same sequence overlap.  Longer elements are
+##   kept in preference to shorter ones.
+##
+sub dropOverlappingElements {
+  my $elementsRef = shift;
+
+  my %keptBySeq = ();
+  my @kept      = ();
+  foreach my $ele (
+    sort {
+           ( $b->{'end'} - $b->{'start'} ) <=> ( $a->{'end'} - $a->{'start'} )
+        || $a->{'seqName'} cmp $b->{'seqName'}
+        || $a->{'start'} <=> $b->{'start'}
+    } @{$elementsRef}
+      )
+  {
+    my $overlaps = 0;
+    foreach my $other ( @{ $keptBySeq{ $ele->{'seqName'} } || [] } ) {
+      if ( $ele->{'start'} < $other->{'end'} && $other->{'start'} < $ele->{'end'} ) {
+        $overlaps = 1;
+        last;
+      }
+    }
+    next if ( $overlaps );
+    push @{ $keptBySeq{ $ele->{'seqName'} } }, $ele;
+    push @kept, $ele;
+  }
+  return \@kept;
+}
+
+##
+## mergeOverlappingElements
+##
+##   Given a reference to a list of RECON elements ( seqName, orient,
+##   start, end, elementID ), return a reference to a list in which
+##   elements that overlap on the same sequence are joined into one
+##   when they share an orientation.  Where they do not, the shorter
+##   of the two is dropped.
+##
+##-------------------------------------------------------------------------##
+## Use: my $numRecruited = &recruitFamilies( workDir => "", round => #,
+##                              consensiFile => "", combFamiliesFile => "",
+##                              genomeDB => "", familyCutoff => #,
+##                              threads => # );
+##
+##   Run RecruitFamilies for one RECON round ( -recruit ).  The program
+##   appends the recruited consensi and seed alignments to consensiFile
+##   and combFamiliesFile and leaves its work in workDir/recruit.  A
+##   failure is reported and the round carries on without recruitment.
+##   A round that was already recruited ( recovery ) is not repeated.
+##
+##-------------------------------------------------------------------------##
+sub recruitFamilies {
+  my %parameters = @_;
+  my $workDir = $parameters{'workDir'};
+  my $done    = "$workDir/recruit/done";
+  my $log     = "$workDir/recruit/recruit.log";
+  my $count   = 0;
+
+  if ( !-s $done ) {
+    log_print "  - Recruiting copies for the small RECON families..\n";
+    elapsedTime( 3 );
+    mkdir( "$workDir/recruit" ) unless ( -d "$workDir/recruit" );
+    my $cmd =
+          "$FindBin::RealBin/RecruitFamilies"
+        . " -round $parameters{'round'} -dir $workDir"
+        . " -genome $genomeTwoBit"
+        . " -translation $parameters{'genomeDB'}.translation"
+        . " -consensi $parameters{'consensiFile'}"
+        . " -families $parameters{'combFamiliesFile'}"
+        . " -rmblastn $RMBLASTN_PRGM"
+        . " -ucsctools " . $config->{'UCSCTOOLS_DIR'}->{'value'}
+        . " -threads $parameters{'threads'}"
+        . " -familyCutoff $parameters{'familyCutoff'}"
+        . " -fragmentSize $fragmentSize -srand $seed"
+        . " > $log 2>&1";
+    if ( system( $cmd ) != 0 ) {
+      log_print "    WARNING: RecruitFamilies failed ( see $log ); "
+          . "continuing without it.\n";
+      return 0;
+    }
+    system( "grep '^RECRUITED' $log > $done" );
+    log_print "    Recruitment time " . elapsedTime( 3 ) . "\n";
+  }
+  if ( open my $IN, "<", $done ) {
+    while ( <$IN> ) { $count = $1 if ( /^RECRUITED (\d+)/ ); }
+    close $IN;
+  }
+  log_print "    $count families recruited.\n";
+  return $count;
+}
+
+sub mergeOverlappingElements {
+  my $elementsRef = shift;
+
+  my @merged = ();
+  foreach my $ele (
+    sort {
+           $a->{'seqName'} cmp $b->{'seqName'}
+        || $a->{'start'} <=> $b->{'start'}
+        || $b->{'end'} <=> $a->{'end'}
+    } @{$elementsRef}
+      )
+  {
+    my $prev = $merged[ -1 ];
+    if (    defined $prev
+         && $prev->{'seqName'} eq $ele->{'seqName'}
+         && $ele->{'start'} <= $prev->{'end'} )
+    {
+      if ( $prev->{'orient'} eq $ele->{'orient'} ) {
+        $prev->{'end'} = $ele->{'end'} if ( $ele->{'end'} > $prev->{'end'} );
+      }
+      elsif ( ( $ele->{'end'} - $ele->{'start'} ) >
+              ( $prev->{'end'} - $prev->{'start'} ) )
+      {
+        $merged[ -1 ] = {%$ele};
+      }
+      next;
+    }
+    push @merged, {%$ele};
+  }
+  return \@merged;
+}
+
 sub refineOneFamily {
   my $instancesFile = shift;
   my $genomeDB = shift;

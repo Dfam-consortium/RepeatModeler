@@ -66,7 +66,7 @@ wrong.  Set both to 0 to accept any match, as before.
 =item -nail_dir <path>
 
 Directory containing the nail binary.  Defaults to the NAIL_DIR
-environment variable, then /usr/local/nail-v0.7.1.
+environment variable, then /usr/local/nail
 
 =item -mmseqs <path>
 
@@ -456,7 +456,7 @@ sub evidence_write_files {
 # MMseqs2 prefilter sensitivity ( 1-10; lower is faster ).
 #
 my $NAIL_PRGM =
-    ( $options{'nail_dir'} || $ENV{'NAIL_DIR'} || "/usr/local/nail-v0.7.1" )
+    ( $options{'nail_dir'} || $ENV{'NAIL_DIR'} || "/usr/local/nail" )
     . "/nail";
 my $MMSEQS_PRGM =
        $options{'mmseqs'}

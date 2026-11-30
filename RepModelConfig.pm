@@ -55,17 +55,17 @@ BEGIN {
   ## STCFG --do-not-remove--
   $configuration = {
           'DFAM_CURATOR_DIR' => {
-                                   'command_line_override' => 'dfam_curator_dir',
-                                   'description' => 'The path to the directory holding the dfam-curator programs ( 0.6.6 or higher ).  RepeatModeler builds and extends family consensi with its te-composer, in place of the Refiner script it once ran, and the LTR structural pipeline builds its consensus models and seed alignments with it.',
-                                   'environment_override' => 'DFAM_CURATOR_DIR',
-                                   'expected_binaries' => [
-                                                            'te-composer'
-                                                          ],
-                                   'expected_files' => [],
-                                   'param_type' => 'directory',
-                                   'required' => 1,
-                                   'value' => '/home/rhubley/projects/Claude/dfam-curator/target/release'
-                                 },
+                                  'command_line_override' => 'dfam_curator_dir',
+                                  'description' => 'The path to the directory holding the dfam-curator programs ( 0.6.6 or higher ).  RepeatModeler builds and extends family consensi with its te-composer, in place of the Refiner script it once ran, and the LTR structural pipeline builds its consensus models and seed alignments with it.',
+                                  'environment_override' => 'DFAM_CURATOR_DIR',
+                                  'expected_binaries' => [
+                                                           'te-composer'
+                                                         ],
+                                  'expected_files' => [],
+                                  'param_type' => 'directory',
+                                  'required' => 1,
+                                  'value' => '/usr/local/dfam-curator-0.6.11/bin'
+                                },
           'FAMDB_DIR' => {
                            'command_line_override' => 'famdb_dir',
                            'description' => 'The path to the installation of the FamDB program (V3.0.0) or higher.',
@@ -88,7 +88,7 @@ BEGIN {
                                 'expected_files' => [],
                                 'param_type' => 'directory',
                                 'required' => 1,
-                                'value' => ''
+                                'value' => '/usr/local/ltr-forage-0.2.0/bin'
                               },
           'MMSEQS_DIR' => {
                             'command_line_override' => 'mmseqs_dir',
@@ -100,7 +100,7 @@ BEGIN {
                             'expected_files' => [],
                             'param_type' => 'directory',
                             'required' => 1,
-                            'value' => '/usr/local/MMseqs2-18/bin'
+                            'value' => '/usr/local/mmseqs2/bin'
                           },
           'NAIL_DIR' => {
                           'command_line_override' => 'nail_dir',
@@ -112,7 +112,7 @@ BEGIN {
                           'expected_files' => [],
                           'param_type' => 'directory',
                           'required' => 1,
-                          'value' => '/usr/local/nail-v0.7.1'
+                          'value' => '/usr/local/nail'
                         },
           'RECON_DIR' => {
                            'command_line_override' => 'recon_dir',
@@ -137,7 +137,7 @@ BEGIN {
                                    'expected_files' => [],
                                    'param_type' => 'directory',
                                    'required' => 1,
-                                   'value' => '/usr/local/RepeatAfterMe'
+                                   'value' => '/usr/local/RepeatAfterMe-1.0.1'
                                  },
           'REPEATMASKER_DIR' => {
                                   'command_line_override' => 'repeatmasker_dir',
@@ -149,7 +149,7 @@ BEGIN {
                                   'expected_files' => [],
                                   'param_type' => 'directory',
                                   'required' => 1,
-                                  'value' => '/home/rhubley/projects/Claude/RepeatMasker'
+                                  'value' => '/usr/local/RepeatMasker-4.2.6-Dfam-4.0_RB'
                                 },
           'RMBLAST_DIR' => {
                              'command_line_override' => 'rmblast_dir',
@@ -162,7 +162,7 @@ BEGIN {
                              'expected_files' => [],
                              'param_type' => 'directory',
                              'required' => 1,
-                             'value' => '/usr/local/rmblast-3.0.9/bin'
+                             'value' => '/usr/local/rmblast-3.1.0/bin'
                            },
           'RSCOUT_DIR' => {
                             'command_line_override' => 'rscout_dir',
@@ -187,7 +187,7 @@ BEGIN {
                           'expected_files' => [],
                           'param_type' => 'directory',
                           'required' => 1,
-                          'value' => ''
+                          'value' => '/usr/local/sufr-v0.8.0/bin'
                         },
           'TRF_DIR' => {
                          'command_line_override' => 'trf_dir',
